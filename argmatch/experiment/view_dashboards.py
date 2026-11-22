@@ -8,8 +8,10 @@ last hour as the time range, cycling until --duration seconds have passed.
 Prints the number of dashboards and of panel query requests (/api/ds/query)
 and their failures, so a viewer that isn't really querying is noticed.
 
-With --user-agent, every request (the search API's, and the browser's: pages, scripts, panel queries) carries
-that User-Agent, so the servers' events can tell the viewer's requests apart.
+With --user-agent, every request (the search API's, and the browser's: pages, scripts, panel queries, and also
+its WebSockets and workers', which Playwright's page option alone missed: Chromium's own User-Agent reached
+Grafana in 2026-11-19-check-all5-carriers2) carries that User-Agent, so the servers' events can tell the viewer's
+requests apart.
 
 Usage: view_dashboards.py --url http://localhost:3000/grafana [--duration 150] [--dwell 15] [--user-agent UA]
 Needs: pip3 install --user playwright && python3 -m playwright install --with-deps chromium
@@ -50,7 +52,8 @@ def main():
                 counts["failed"] += 1
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        # (Chromium's --user-agent covers every request it makes; the page option, below, its JavaScript's view too)
+        browser = pw.chromium.launch(args=[f"--user-agent={args.user_agent}"] if args.user_agent else [])
         page = browser.new_page(viewport={"width": 1600, "height": 2000},
                                 **({"user_agent": args.user_agent} if args.user_agent else {}))
         page.on("response", on_response)

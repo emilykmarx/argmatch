@@ -474,6 +474,10 @@ const (
 	// MaxMem. Reading it costs about as much as half a read of
 	// /proc/self/mem; the clock is checked on every read.
 	heapCheckReads = 16
+	// maxRead is the most bytes one read takes: a type can be far larger
+	// than its value, e.g. bbolt's DB.data, a *[0xFFFFFFFFFFFF]byte over its
+	// mmap (etcd), which would otherwise be allocated whole and crash.
+	maxRead = 1 << 26
 )
 
 // A walker walks one call's arguments, reading their bytes through
@@ -562,6 +566,10 @@ func (w *walker) read(addr uintptr, size uintptr) []byte {
 	}
 	if size == 0 {
 		return []byte{}
+	}
+	if size > maxRead {
+		w.readErrs++
+		return nil
 	}
 	b := make([]byte, size)
 	w.reads++

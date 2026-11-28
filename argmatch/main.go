@@ -364,6 +364,7 @@ func compileArgs(tool string, args []string, tmp string) []string {
 	isMain := pkg == "main" && os.Getenv(nestedEnv) == ""
 	injectedMain, declared := false, false
 	instrumented := 0 // functions instrumented so far, to name their call counters
+	var rewrites []string // each edited file's temp path => original path, for -trimpath
 	for i, path := range args {
 		if !strings.HasSuffix(path, ".go") {
 			continue
@@ -445,9 +446,15 @@ func compileArgs(tool string, args []string, tmp string) []string {
 		newPath := filepath.Join(tmp, fmt.Sprintf("%d_%s", i, filepath.Base(path)))
 		check(os.WriteFile(newPath, src, 0o644))
 		args[i] = newPath
-		// Record the original path in DWARF and export data; a temp path
+		rewrites = append(rewrites, newPath+"=>"+path)
+	}
+	// After the loop, since changing args' length in it would shift the
+	// files under the range (DeleteFunc moves them down in place), skipping
+	// the file after the first edited one.
+	if len(rewrites) > 0 {
+		// Record the original paths in DWARF and export data; a temp path
 		// would also make the export data differ between builds.
-		rewrite := newPath + "=>" + path
+		rewrite := strings.Join(rewrites, ";")
 		if j := slices.Index(args, "-trimpath"); j >= 0 && j+1 < len(args) {
 			args[j+1] = rewrite + ";" + args[j+1]
 		} else {

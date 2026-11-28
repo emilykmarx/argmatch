@@ -622,7 +622,8 @@ func isDirectIface(t reflect.Type) bool {
 // variable with MaxVariableRecurse = Depth, which is what -depth meant when
 // argmatch used delve:
 //   - a struct's fields and a map's keys and values are walked only while
-//     level <= Depth, and are one level deeper;
+//     level <= Depth, and are one level deeper; a struct's scalar fields
+//     (isScalar) are walked before its others;
 //   - an array's or slice's elements are always walked, one level deeper;
 //   - a pointer's target is at the same level, unless it's a pointer or an
 //     interface, which are one level deeper (and a pointer target is only
@@ -711,13 +712,22 @@ func (w *walker) walkValue(t reflect.Type, b []byte, level int) {
 		if level > w.Depth || w.skipFields(t) {
 			return
 		}
-		for i := range t.NumField() {
-			if w.MaxFields >= 0 && i >= w.MaxFields {
-				break
+		// Scalar fields first, then the rest, each in declaration order: a
+		// check stopped by -maxtime or -maxmem has then seen a struct's own
+		// values before whatever its other fields lead to (e.g. a large
+		// client in an earlier field).
+		for _, scalars := range []bool{true, false} {
+			for i := range t.NumField() {
+				if w.MaxFields >= 0 && i >= w.MaxFields {
+					break
+				}
+				f := t.Field(i)
+				if isScalar(f.Type) != scalars {
+					continue
+				}
+				w.expr = append(append(w.expr[:n], '.'), f.Name...)
+				w.walk(f.Type, b[f.Offset:f.Offset+f.Type.Size()], level+1)
 			}
-			f := t.Field(i)
-			w.expr = append(append(w.expr[:n], '.'), f.Name...)
-			w.walk(f.Type, b[f.Offset:f.Offset+f.Type.Size()], level+1)
 		}
 	case reflect.Map:
 		if level <= w.Depth && word(b) != 0 {
@@ -1035,6 +1045,21 @@ func escape(s string) string {
 // isNamed reports whether t is a defined type other than a predeclared one,
 // e.g. main.ID or net/http.Header, as opposed to string, error or a type
 // literal such as []string or *main.Outer.
+// isScalar reports whether a field of type t holds a value of its own
+// rather than leading to others: a bool, number or string, or a byte slice
+// or array (matched like a string).
+func isScalar(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128, reflect.String:
+		return true
+	case reflect.Slice, reflect.Array:
+		return t.Elem().Kind() == reflect.Uint8
+	}
+	return false
+}
+
 func isNamed(t reflect.Type) bool {
 	return t.Name() != "" && t.PkgPath() != ""
 }

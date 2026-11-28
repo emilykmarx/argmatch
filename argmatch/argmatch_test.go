@@ -329,6 +329,33 @@ func TestChans(t *testing.T) {
 	}
 }
 
+// TestMultiFile builds testdata/multifile with a stack log naming a
+// function in each of its first two files, and checks that both are
+// instrumented (argmatch once skipped the file after the first one it
+// edited in a package), and that a struct's scalar field is walked before
+// its pointer field, though declared after it.
+func TestMultiFile(t *testing.T) {
+	frames := ""
+	for _, fn := range []string{"main.A.F", "main.Mixed.G"} {
+		frames += fn + "(0x0)\\n\\t/src/main.go:1 +0x1\\n"
+	}
+	stacks := filepath.Join(t.TempDir(), "stacks.log")
+	line := `x msg="conn.log (send isConnected true): BEGIN STACKS\nCONN: {}\ngoroutine 1 [running]:\n` +
+		frames + `main.main()\n\t/src/main.go:1 +0x1\nCONTENTS: needle\nconn.log: END STACKS"` + "\n"
+	if err := os.WriteFile(stacks, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := buildIn(t, "multifile", "-stacklog", `"`+stacks+`"`, "-match", "needle", "-recvonly")
+	got, stderr := e.run(t)
+	want := header + `needle,main.A.F,a,main.A
+needle,main.Mixed.G,m.Name,main.Mixed
+needle,main.Mixed.G,m.P.Name,main.Mixed,main.Inner
+`
+	if got != want || stderr != "" {
+		t.Errorf("matches:\n%s\nstderr:\n%s\nwant:\n%s", got, stderr, want)
+	}
+}
+
 // TestExactDefault checks that by default a value must equal the match
 // string: "eedl" is in "needle" but isn't reported.
 func TestExactDefault(t *testing.T) {

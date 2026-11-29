@@ -90,3 +90,30 @@ func TestLoadNeedles(t *testing.T) {
 		t.Errorf("LoadNeedles: %q, want %q", got, want)
 	}
 }
+
+func TestPlumbing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plumbing.json")
+	if err := os.WriteFile(path, []byte(`{"_comment": "x", "runtime": {"net/http": false, "google.golang.org/grpc": true},
+		"extra": {"github.com/grpc-ecosystem": ["github.com/grpc-ecosystem"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patterns, err := LoadPlumbing(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"github.com/grpc-ecosystem/...", "google.golang.org/grpc/...", "net/http"}; !slices.Equal(patterns, want) {
+		t.Errorf("LoadPlumbing: %q, want %q", patterns, want)
+	}
+	for pkg, want := range map[string]bool{
+		"net/http": true, "net/http/httputil": false, "google.golang.org/grpc": true,
+		"google.golang.org/grpc/internal/transport": true, "google.golang.org/grpcx": false,
+		"github.com/grpc-ecosystem/go-grpc-prometheus": true, "k8s.io/client-go/rest": false,
+	} {
+		if got := IsPlumbing(pkg, patterns); got != want {
+			t.Errorf("IsPlumbing(%q) = %t, want %t", pkg, got, want)
+		}
+	}
+	if _, err := LoadPlumbing(filepath.Join(t.TempDir(), "missing.json")); err == nil {
+		t.Error("LoadPlumbing of a missing file: no error")
+	}
+}

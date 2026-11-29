@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -84,11 +85,21 @@ func TestMaxTime(t *testing.T) {
 	if got != header {
 		t.Errorf("matches:\n%s\nwant only the header", got)
 	}
-	if want := "main.ID.F: stopped at -maxtime"; !strings.Contains(stderr, want) {
-		t.Errorf("stderr:\n%s\nwant %q", stderr, want)
+	if want := regexp.MustCompile(`main\.ID\.F: stopped at -maxtime after \S+ at \S*, in .+;`); !want.MatchString(stderr) {
+		t.Errorf("stderr:\n%s\nwant a match for %q (the stop, and where it was)", stderr, want)
 	}
 	if got, stderr := runExampleStderr(t, "-func", "main.ID.F", "-match", "needle", "-maxtime", "1m"); got != wantF || stderr != "" {
 		t.Errorf("-maxtime 1m: matches:\n%s\nstderr:\n%s\nwant:\n%s", got, stderr, wantF)
+	}
+}
+
+// TestStatsTypes checks that -stats also reports, per check, the types the
+// most bytes were read under (the nearest named type on the path).
+func TestStatsTypes(t *testing.T) {
+	_, stderr := runExampleStderr(t, "-func", "main.ID.F", "-match", "needle", "-stats")
+	want := regexp.MustCompile(`(?m)^argmatch-stats-types: main\.ID\.F main\.\S+ reads=\d+ bytes=\d+(; \S+.* reads=\d+ bytes=\d+)*$`)
+	if !want.MatchString(stderr) {
+		t.Errorf("stderr:\n%s\nwant a line matching %q", stderr, want)
 	}
 }
 
@@ -97,8 +108,8 @@ func TestMaxTime(t *testing.T) {
 // nothing.
 func TestMaxMem(t *testing.T) {
 	got, stderr := runExampleStderr(t, "-func", "main.ID.F", "-match", "needle", "-maxmem", "1")
-	if want := "main.ID.F: stopped at -maxmem"; !strings.Contains(stderr, want) {
-		t.Errorf("stderr:\n%s\nwant %q", stderr, want)
+	if want := regexp.MustCompile(`main\.ID\.F: stopped at -maxmem after using \d+ MB in \S+ at \S*, in .+;`); !want.MatchString(stderr) {
+		t.Errorf("stderr:\n%s\nwant a match for %q (the stop, and where it was)", stderr, want)
 	}
 	// What's found depends on when the limit was hit, but it's a prefix of
 	// the full output.

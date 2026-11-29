@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -222,6 +223,9 @@ func Check(calls *uint32, guard bool, fn string, names []string, args []any) {
 	if s.Stats {
 		fmt.Fprintf(os.Stderr, "argmatch-stats: %s %v reads=%d bytes=%d readErrs=%d maps=%d badMaps=%d badTypes=%d rows=%d\n",
 			fn, time.Since(w.started).Round(time.Microsecond), w.reads, w.bytes, w.readErrs, w.maps, w.badMaps, w.badTypes, len(w.rows))
+		if ts := w.typeStats(5); len(ts) > 0 {
+			fmt.Fprintf(os.Stderr, "argmatch-stats-types: %s %s\n", fn, strings.Join(ts, "; "))
+		}
 	}
 }
 
@@ -502,6 +506,45 @@ type walker struct {
 	exceeded string // why the budget ran out, or "" if it hasn't
 
 	reads, bytes, readErrs, maps, badMaps, badTypes int
+
+	// With Stats: the reads and bytes read, by the nearest named type (or
+	// interface) on the path to what was read (where).
+	typeReads map[string]*[2]int
+}
+
+// where names the nearest named type (or interface, with its concrete type)
+// on the path to the value being walked, as the matches' types column does.
+func (w *walker) where() string {
+	if len(w.path) == 0 {
+		return "(a parameter's own value)"
+	}
+	return w.path[len(w.path)-1].String()
+}
+
+// at says where the walk is, for a message about stopping there: the current
+// expression and where's type, e.g. "at r.cfg.Host, in k8s.io/client-go/rest.Config".
+func (w *walker) at() string {
+	return fmt.Sprintf("at %s, in %s", w.expr, w.where())
+}
+
+// typeStats returns the types that took the most bytes (typeReads), at most
+// n, as "type reads=R bytes=B" each.
+func (w *walker) typeStats(n int) []string {
+	keys := make([]string, 0, len(w.typeReads))
+	for k := range w.typeReads {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		if c := w.typeReads[b][1] - w.typeReads[a][1]; c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	var out []string
+	for _, k := range keys[:min(n, len(keys))] {
+		out = append(out, fmt.Sprintf("%s reads=%d bytes=%d", k, w.typeReads[k][0], w.typeReads[k][1]))
+	}
+	return out
 }
 
 func newWalker(s *settings.Settings, fn string) *walker {
@@ -550,7 +593,7 @@ func (w *walker) read(addr uintptr, size uintptr) []byte {
 	}
 	if !w.deadline.IsZero() {
 		if now := time.Now(); now.After(w.deadline) {
-			w.exceeded = fmt.Sprintf("stopped at -maxtime after %v", now.Sub(w.started).Round(time.Millisecond))
+			w.exceeded = fmt.Sprintf("stopped at -maxtime after %v %s", now.Sub(w.started).Round(time.Millisecond), w.at())
 			return nil
 		}
 	}
@@ -559,8 +602,8 @@ func (w *walker) read(addr uintptr, size uintptr) []byte {
 		// span at a time; the bytes this check has read are what it has
 		// allocated for values, so count whichever is larger.
 		if grown := max(heapBytes()-w.baseHeap, int64(w.bytes)); grown > w.MaxMem {
-			w.exceeded = fmt.Sprintf("stopped at -maxmem after using %d MB in %v",
-				grown/1e6, time.Since(w.started).Round(time.Millisecond))
+			w.exceeded = fmt.Sprintf("stopped at -maxmem after using %d MB in %v %s",
+				grown/1e6, time.Since(w.started).Round(time.Millisecond), w.at())
 			return nil
 		}
 	}
@@ -575,6 +618,17 @@ func (w *walker) read(addr uintptr, size uintptr) []byte {
 	w.reads++
 	n, err := selfMem.ReadAt(b, int64(addr))
 	w.bytes += n
+	if w.Stats {
+		if w.typeReads == nil {
+			w.typeReads = map[string]*[2]int{}
+		}
+		k := w.where()
+		if w.typeReads[k] == nil {
+			w.typeReads[k] = &[2]int{}
+		}
+		w.typeReads[k][0]++
+		w.typeReads[k][1] += n
+	}
 	if err != nil || uintptr(n) != size {
 		w.readErrs++
 		return nil
@@ -787,9 +841,8 @@ func (w *walker) report(val, needle string) {
 }
 
 // skipFields reports whether the fields of struct type t aren't walked:
-// with IgnoreLibs, if stacklog.IgnoreFn would ignore a function of the same
-// name (it's in the standard library or one of stacklog.IGNORE_LIBS), and
-// if it's in IgnoreTypes, each a full type name or its end after a slash
+// with IgnoreLibs, if its package is in the standard library or generic
+// message plumbing (Plumbing: settings.IsPlumbing), and if it's in IgnoreTypes, each a full type name or its end after a slash
 // (config.Config for github.com/prometheus/prometheus/config.Config).
 func (w *walker) skipFields(t reflect.Type) bool {
 	if !isNamed(t) || !w.IgnoreLibs && len(w.IgnoreTypes) == 0 {
@@ -801,7 +854,8 @@ func (w *walker) skipFields(t reflect.Type) bool {
 	name := typeName(t)
 	// A generic type's arguments may contain slashes and dots too.
 	base, _, _ := strings.Cut(name, "[")
-	skip := w.IgnoreLibs && stacklog.IgnoreFn(base, isStdPkg)
+	pkg := stacklog.Pkg(base)
+	skip := w.IgnoreLibs && (isStdPkg(pkg) || settings.IsPlumbing(pkg, w.Plumbing))
 	for _, it := range w.IgnoreTypes {
 		skip = skip || name == it || base == it || strings.HasSuffix(name, "/"+it) || strings.HasSuffix(base, "/"+it)
 	}

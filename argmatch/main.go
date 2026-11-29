@@ -64,7 +64,7 @@ const (
 // GOFLAGS=-toolexec=/path/to/argmatch (GOFLAGS values can't contain spaces).
 var (
 	funcName       = flag.String("func", os.Getenv("ARGMATCH_FUNC"), "function to check, as named in stacktraces (env ARGMATCH_FUNC)")
-	stackLog       = flag.String("stacklog", os.Getenv("ARGMATCH_STACKLOG"), "absolute path of a log of connection stacktraces; every function in the stacks is checked, except those stacklog.IgnoreFn ignores (env ARGMATCH_STACKLOG)")
+	stackLog       = flag.String("stacklog", os.Getenv("ARGMATCH_STACKLOG"), "absolute path of a log of connection stacktraces; every function in the stacks is checked, except the standard library's and generic message plumbing's (-plumbing) (env ARGMATCH_STACKLOG)")
 	needle         = flag.String("match", os.Getenv("ARGMATCH_MATCH"), "string to look for (env ARGMATCH_MATCH)")
 	matchFile      = flag.String("matchfile", os.Getenv("ARGMATCH_MATCHFILE"), "absolute path of a file of strings to look for, one per line, in addition to -match; blank lines and lines starting with # are ignored (env ARGMATCH_MATCHFILE)")
 	exact          = flag.Bool("exact", envBool("ARGMATCH_EXACT", true), "report only strings equal to a match string; -exact=false also reports strings that contain one (env ARGMATCH_EXACT)")
@@ -75,7 +75,8 @@ var (
 	callInterval   = flag.Duration("callinterval", envDuration("ARGMATCH_CALLINTERVAL", 0), "after checking a call of a function, don't check its calls for this long (e.g. 5s); they don't count towards -maxcalls, so the checks are spread out in time; 0 means no gap (env ARGMATCH_CALLINTERVAL)")
 	maxElems       = flag.Int("maxelems", envInt("ARGMATCH_MAXELEMS", 64), "how many elements of each array, slice and map to walk (map entries in memory order); the work per check grows roughly as maxelems^depth (env ARGMATCH_MAXELEMS)")
 	maxFields      = flag.Int("maxfields", envInt("ARGMATCH_MAXFIELDS", -1), "how many fields of each struct to walk, in declaration order; -1 walks them all, and later fields aren't searched (env ARGMATCH_MAXFIELDS)")
-	ignoreLibs     = flag.Bool("ignorelibs", envBool("ARGMATCH_IGNORELIBS", true), "don't walk the fields of struct types in packages that stacklog.IgnoreFn ignores (the standard library, gRPC, golang.org/x/net, ...); values of those types are still checked themselves (env ARGMATCH_IGNORELIBS)")
+	ignoreLibs     = flag.Bool("ignorelibs", envBool("ARGMATCH_IGNORELIBS", true), "don't walk the fields of struct types in the standard library or generic message plumbing's packages (-plumbing); values of those types are still checked themselves (env ARGMATCH_IGNORELIBS)")
+	plumbingPath   = flag.String("plumbing", os.Getenv("ARGMATCH_PLUMBING"), "contexttrack's list of generic message plumbing packages (net/http, gRPC, routers, ...), whose functions aren't instrumented and whose types' fields -ignorelibs doesn't walk (default: <rtdir>/../../conftamer/contexttrack/analysis/plumbing.json, the conftamer checkout next to this one; env ARGMATCH_PLUMBING)")
 	ignoreTypes    = flag.String("ignoretypes", os.Getenv("ARGMATCH_IGNORETYPES"), "comma-separated struct types whose fields aren't walked, each a full name (github.com/prometheus/prometheus/config.Config) or its end after a slash (config.Config) (env ARGMATCH_IGNORETYPES)")
 	maxTime        = flag.Duration("maxtime", envDuration("ARGMATCH_MAXTIME", 0), "stop checking a call after this long (e.g. 10s), and report the matches found so far; 0 means no limit (env ARGMATCH_MAXTIME)")
 	maxMem         = byteSizeFlag("maxmem", envByteSize("ARGMATCH_MAXMEM", 0), "stop checking a call once the Go heap has grown by this much (e.g. 512MB, 2GiB, or bytes), and report the matches found so far; 0 means no limit (env ARGMATCH_MAXMEM)")
@@ -96,6 +97,7 @@ func runTimeSettings() settings.Settings {
 		IgnoreClosures: *ignoreClosures,
 		IgnoreLibs:     *ignoreLibs,
 		IgnoreTypes:    settings.SplitList(*ignoreTypes),
+		Plumbing:       plumbing,
 		Depth:          *depth,
 		MaxElems:       *maxElems,
 		MaxFields:      *maxFields,
@@ -110,6 +112,9 @@ func runTimeSettings() settings.Settings {
 
 // needles holds -match and the lines of -matchfile.
 var needles []string
+
+// plumbing holds -plumbing's packages, as settings.LoadPlumbing's patterns.
+var plumbing []string
 
 // funcs holds the functions to check, without any "[...]": -func, and the
 // functions in the stacks of -stacklog.
@@ -273,6 +278,14 @@ func main() {
 		check(err)
 		*rtDir = filepath.Dir(exe)
 	}
+	if *plumbingPath == "" {
+		*plumbingPath = filepath.Join(*rtDir, "..", "..", "conftamer", "contexttrack", "analysis", "plumbing.json")
+	}
+	var err error
+	if plumbing, err = settings.LoadPlumbing(*plumbingPath); err != nil {
+		fmt.Fprintf(os.Stderr, "argmatch: -plumbing: %v\n", err)
+		os.Exit(2)
+	}
 	tool, args := flag.Arg(0), flag.Args()[1:]
 
 	if len(args) == 1 && args[0] == "-V=full" {
@@ -324,7 +337,7 @@ func printToolID(tool string) {
 		check(err)
 		rtFiles = append(rtFiles, settingsFiles...)
 		h := sha256.New()
-		fmt.Fprintf(h, "%q %t ", slices.Sorted(maps.Keys(funcs)), *recvOnly)
+		fmt.Fprintf(h, "%q %t %q ", slices.Sorted(maps.Keys(funcs)), *recvOnly, plumbing)
 		if isTool(tool, "link") {
 			fmt.Fprintf(h, "%s ", runTimeSettings().Encode())
 		}
@@ -363,7 +376,7 @@ func compileArgs(tool string, args []string, tmp string) []string {
 	isStd := slices.Contains(args, "-std")
 	isMain := pkg == "main" && os.Getenv(nestedEnv) == ""
 	injectedMain, declared := false, false
-	instrumented := 0 // functions instrumented so far, to name their call counters
+	instrumented := 0     // functions instrumented so far, to name their call counters
 	var rewrites []string // each edited file's temp path => original path, for -trimpath
 	for i, path := range args {
 		if !strings.HasSuffix(path, ".go") {
@@ -623,8 +636,9 @@ func namedTypes(e ast.Expr, pkg string, imports map[string]string, typeParams ma
 // matchesFunc reports whether fd, in package pkg, is one of the functions
 // to check, and returns its name as delve names it. explicit reports
 // whether it was given by -func. Functions found only in -stacklog are
-// skipped if stacklog.IgnoreFn ignores them; isStd reports whether pkg is
-// in the standard library.
+// skipped if they're in the standard library (isStd reports whether pkg
+// is) or in generic message plumbing (-plumbing: what contexttrack skips
+// when it names a message's API ID).
 func matchesFunc(pkg string, isStd bool, fd *ast.FuncDecl) (name string, explicit, ok bool) {
 	name = funcDeclName(pkg, fd)
 	if name == "" {
@@ -634,7 +648,7 @@ func matchesFunc(pkg string, isStd bool, fd *ast.FuncDecl) (name string, explici
 	if *funcName != "" && short == strings.ReplaceAll(*funcName, "[...]", "") {
 		return name, true, true
 	}
-	if !funcs[short] || stacklog.IgnoreFn(name, func(string) bool { return isStd }) {
+	if !funcs[short] || isStd || settings.IsPlumbing(pkg, plumbing) {
 		return "", false, false
 	}
 	return name, false, true
@@ -770,7 +784,7 @@ func rtExports(tool string) []string {
 	}
 	toolexec := strings.Join([]string{quote(self), "-func", quote(*funcName), "-stacklog", quote(*stackLog), "-match", quote(*needle),
 		"-matchfile", quote(*matchFile), "-depth", strconv.Itoa(*depth), "-maxelems", strconv.Itoa(*maxElems), "-maxfields", strconv.Itoa(*maxFields), "-maxtime", maxTime.String(), "-maxmem", maxMem.String(), "-maxcalls", strconv.Itoa(*maxCalls), "-callinterval", callInterval.String(), "-recvonly=" + strconv.FormatBool(*recvOnly), "-exact=" + strconv.FormatBool(*exact), "-ignoreclosures=" + strconv.FormatBool(*ignoreClosures),
-		"-ignorelibs=" + strconv.FormatBool(*ignoreLibs), "-ignoretypes", quote(*ignoreTypes),
+		"-ignorelibs=" + strconv.FormatBool(*ignoreLibs), "-ignoretypes", quote(*ignoreTypes), "-plumbing", quote(*plumbingPath),
 		"-stats=" + strconv.FormatBool(*stats), "-out", quote(*outPath), "-rtdir", quote(*rtDir)}, " ")
 	args := []string{"list", "-deps", "-export", "-toolexec", toolexec,
 		"-mod=mod"}

@@ -26,6 +26,7 @@ type Settings struct {
 	IgnoreClosures bool
 	IgnoreLibs     bool
 	IgnoreTypes    []string
+	Plumbing       []string // generic message plumbing's packages (LoadPlumbing), for IgnoreLibs
 	Depth          int
 	MaxElems       int
 	MaxFields      int
@@ -234,3 +235,51 @@ func (b *ByteSize) Set(s string) error {
 }
 
 func (b *ByteSize) String() string { return strconv.FormatInt(int64(*b), 10) }
+
+// LoadPlumbing reads the packages contexttrack treats as generic message plumbing when it names a message's API ID
+// (conftamer/contexttrack/analysis/plumbing.json: the runtime's own list, as the net/http patch has it, and the extra
+// packages match_messages.py skips), as patterns for IsPlumbing: "pkg" for a package alone, "pkg/..." for a package
+// and its subpackages. E.g. {"runtime": {"net/http": false, "google.golang.org/grpc": true}, "extra": {"x":
+// ["github.com/grpc-ecosystem"]}} => ["net/http", "google.golang.org/grpc/...", "github.com/grpc-ecosystem/..."].
+func LoadPlumbing(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var f struct {
+		Runtime map[string]bool     `json:"runtime"`
+		Extra   map[string][]string `json:"extra"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	var out []string
+	for pkg, subpkgs := range f.Runtime {
+		if subpkgs {
+			pkg += "/..."
+		}
+		out = append(out, pkg)
+	}
+	for _, pkgs := range f.Extra {
+		for _, pkg := range pkgs {
+			out = append(out, pkg+"/...")
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// IsPlumbing reports whether package pkg matches one of LoadPlumbing's patterns, as contexttrack's _is_plumbing
+// (match_messages.py) does: "p" matches p, and "p/..." matches p and the packages under p/.
+func IsPlumbing(pkg string, patterns []string) bool {
+	for _, p := range patterns {
+		if base, sub := strings.CutSuffix(p, "/..."); sub {
+			if pkg == base || strings.HasPrefix(pkg, base+"/") {
+				return true
+			}
+		} else if pkg == p {
+			return true
+		}
+	}
+	return false
+}

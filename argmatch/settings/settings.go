@@ -166,7 +166,8 @@ func (s *Settings) FromEnv() (used []string, err error) {
 // types (an unmarshaler type, e.g.
 // "argmatch-unmarshaler:github.com/prometheus/common/config.TLSConfig")
 // rather than a string to look for. It also starts the needle column of the
-// row reporting a value of such a type (see rt's walker.probe).
+// row reporting a value of such a type, followed by the type, " @ " and the
+// needle found in it (see rt's walker.probe).
 const UnmarshalerPrefix = "argmatch-unmarshaler:"
 
 // SplitUnmarshalers separates LoadNeedles' lines into the strings to look

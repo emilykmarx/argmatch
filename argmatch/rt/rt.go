@@ -548,7 +548,8 @@ type walker struct {
 	// probe), and probeHit once that value has held a match: every read
 	// then fails, so the walk unwinds without reading more.
 	probing, probeHit bool
-	typeRows          int // the type rows reported (see probe)
+	probeNeedle       string // the needle of probeHit's match
+	typeRows          int    // the type rows reported (see probe)
 }
 
 // where names the nearest named type (or interface, with its concrete type)
@@ -873,41 +874,33 @@ func (w *walker) report(val, needle string) {
 	}
 	w.addRow(needleColumn(needle), val)
 	if w.probing {
-		w.probeHit = true
+		w.probeHit, w.probeNeedle = true, needle
 	}
 }
 
 // probe walks a value of type t, one of the config's types (Unmarshalers,
 // e.g. Prometheus' TLSConfig), whose bytes are b, only until it holds a
 // match (reported as usual), then reports the value itself: a row whose
-// needle column is UnmarshalerPrefix and the unmarshaler types on the path
-// to it, outermost first (e.g. "argmatch-unmarshaler:.../config.Config =>
-// .../config.ScrapeConfig => .../common/config.TLSConfig"), with its
-// expression and the types column as for a match. Which config keys the
-// value holds is then known from the config's keys and their types
+// needle column is UnmarshalerPrefix, t's name, " @ " and that match's
+// needle (e.g. "argmatch-unmarshaler:github.com/prometheus/common/
+// config.TLSConfig @ ccfg-remote-write-tls-config-server-name"), with its expression
+// and the types column as for a match. Which config keys the value holds is
+// then known from the config's keys: the needle's key says where in the
+// config the value is (e.g. remote_write.tls_config, not another
+// TLSConfig), and the config's types which of its keys are under t there
 // (paramtrack's step 7 expands the row), so the rest of it needn't be
 // walked. A value with no match isn't reported: it may not come from the
 // config (e.g. a default TLSConfig the program builds). The types inside
-// it, unmarshaler types too, are walked as any others until the match.
+// it, unmarshaler types too, are walked as any others until the match, so
+// a type row's type is the outermost unmarshaler type on its path.
 func (w *walker) probe(t reflect.Type, b []byte, level int) {
 	w.probing = true
-	defer func() { w.probing, w.probeHit = false, false }()
+	defer func() { w.probing, w.probeHit, w.probeNeedle = false, false, "" }()
 	w.walkValue(t, b, level)
 	if !w.probeHit {
 		return
 	}
-	var chain []string
-	for _, s := range w.path {
-		st := s.typ
-		if s.concrete != nil {
-			st = s.concrete
-		}
-		if w.isUnmarshaler(st) {
-			chain = append(chain, typeName(st))
-		}
-	}
-	w.probeHit = false // (addRow doesn't read, but keep the state plain)
-	w.addRow(settings.UnmarshalerPrefix+strings.Join(chain, " => "), "")
+	w.addRow(settings.UnmarshalerPrefix+typeName(t)+" @ "+needleColumn(w.probeNeedle), "")
 	w.typeRows++
 }
 

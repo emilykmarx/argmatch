@@ -81,12 +81,12 @@ func TestMaxFields(t *testing.T) {
 // TestMaxTime checks that loading stops at -maxtime and the stop is
 // reported: with 1ns, nothing is loaded. A generous limit changes nothing.
 func TestMaxTime(t *testing.T) {
-	got, stderr := runExampleStderr(t, "-func", "main.ID.F", "-match", "needle", "-maxtime", "1ns")
+	got, stderr, stats := runExampleStats(t, "-func", "main.ID.F", "-match", "needle", "-maxtime", "1ns")
 	if got != header {
 		t.Errorf("matches:\n%s\nwant only the header", got)
 	}
-	if want := regexp.MustCompile(`main\.ID\.F: stopped at -maxtime after \S+ at \S*, in .+;`); !want.MatchString(stderr) {
-		t.Errorf("stderr:\n%s\nwant a match for %q (the stop, and where it was)", stderr, want)
+	if want := regexp.MustCompile(`main\.ID\.F: stopped at -maxtime after \S+ at \S*, in .+;`); !want.MatchString(stats) || stderr != "" {
+		t.Errorf("stats output:\n%s\nstderr:\n%s\nwant a match for %q (the stop, and where it was) in the stats output only", stats, stderr, want)
 	}
 	if got, stderr := runExampleStderr(t, "-func", "main.ID.F", "-match", "needle", "-maxtime", "1m"); got != wantF || stderr != "" {
 		t.Errorf("-maxtime 1m: matches:\n%s\nstderr:\n%s\nwant:\n%s", got, stderr, wantF)
@@ -96,10 +96,18 @@ func TestMaxTime(t *testing.T) {
 // TestStatsTypes checks that -stats also reports, per check, the types the
 // most bytes were read under (the nearest named type on the path).
 func TestStatsTypes(t *testing.T) {
-	_, stderr := runExampleStderr(t, "-func", "main.ID.F", "-match", "needle", "-stats")
-	want := regexp.MustCompile(`(?m)^argmatch-stats-types: main\.ID\.F main\.\S+ reads=\d+ bytes=\d+(; \S+.* reads=\d+ bytes=\d+)*$`)
-	if !want.MatchString(stderr) {
-		t.Errorf("stderr:\n%s\nwant a line matching %q", stderr, want)
+	_, stderr, stats := runExampleStats(t, "-func", "main.ID.F", "-match", "needle", "-stats")
+	for _, want := range []*regexp.Regexp{
+		regexp.MustCompile(`(?m)^argmatch-instrumented: \d+ functions\nargmatch-instrumented: main\.ID\.F$`),
+		regexp.MustCompile(`(?m)^argmatch-stats: main\.ID\.F \S+ reads=\d+ .* rows=6$`),
+		regexp.MustCompile(`(?m)^argmatch-stats-types: main\.ID\.F main\.\S+ reads=\d+ bytes=\d+(; \S+.* reads=\d+ bytes=\d+)*$`),
+	} {
+		if !want.MatchString(stats) {
+			t.Errorf("stats output:\n%s\nwant a line matching %q", stats, want)
+		}
+	}
+	if stderr != "" {
+		t.Errorf("stderr:\n%s\nwant none: the stats go to the stats output", stderr)
 	}
 }
 
@@ -107,9 +115,9 @@ func TestStatsTypes(t *testing.T) {
 // reported, keeping the matches found so far. A generous limit changes
 // nothing.
 func TestMaxMem(t *testing.T) {
-	got, stderr := runExampleStderr(t, "-func", "main.ID.F", "-match", "needle", "-maxmem", "1")
-	if want := regexp.MustCompile(`main\.ID\.F: stopped at -maxmem after using \d+ MB in \S+ at \S*, in .+;`); !want.MatchString(stderr) {
-		t.Errorf("stderr:\n%s\nwant a match for %q (the stop, and where it was)", stderr, want)
+	got, _, stats := runExampleStats(t, "-func", "main.ID.F", "-match", "needle", "-maxmem", "1")
+	if want := regexp.MustCompile(`main\.ID\.F: stopped at -maxmem after using \d+ MB in \S+ at \S*, in .+;`); !want.MatchString(stats) {
+		t.Errorf("stats output:\n%s\nwant a match for %q (the stop, and where it was)", stats, want)
 	}
 	// What's found depends on when the limit was hit, but it's a prefix of
 	// the full output.
@@ -474,6 +482,19 @@ func runExampleStderr(t *testing.T, flags ...string) (matches, stderr string) {
 	t.Helper()
 	e := buildExample(t, flags...)
 	return e.run(t)
+}
+
+// runExampleStats is like runExampleStderr, but also returns the stats
+// output (rt's statsPath next to the matches).
+func runExampleStats(t *testing.T, flags ...string) (matches, stderr, stats string) {
+	t.Helper()
+	e := buildExample(t, flags...)
+	matches, stderr = e.run(t)
+	b, err := os.ReadFile(strings.TrimSuffix(e.out, filepath.Ext(e.out)) + ".stats.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matches, stderr, string(b)
 }
 
 // example is testdata/example built under argmatch.

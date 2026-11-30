@@ -50,6 +50,7 @@ var (
 	outMu    sync.Mutex
 	out      io.Writer     = os.Stderr
 	callsOut io.Writer     = os.Stderr // see callsPath
+	statsOut io.Writer     = os.Stderr // see statsPath
 	nextCall atomic.Uint64             // the last call ID given out (see walker.call)
 
 	active sync.Map // IDs of goroutines running Check, to detect re-entry
@@ -108,7 +109,9 @@ func RegisterChans(params []string) {
 // settings (settings.Settings) are loaded by the first call; see
 // loadSettings. names[i] is the source name of the parameter whose address
 // is boxed in args[i]. Output goes to the file Out, which the first call
-// overwrites, or to stderr if Out is "". Errors always go to stderr.
+// overwrites, or to stderr if Out is "", and so do the calls output
+// (callsPath) and the stats output (statsPath: running out of budget, and
+// -stats). Errors always go to stderr.
 //
 // Values are walked Depth levels deep (see walker.walk), and only the first
 // MaxElems elements of each array, slice and map and the first MaxFields
@@ -154,9 +157,6 @@ func Check(calls *uint32, guard bool, fn string, names []string, args []any) {
 		settingsMu.Lock()
 		if s = current.Load(); s == nil {
 			s = loadSettings()
-			if s.Stats {
-				printRegistered()
-			}
 			current.Store(s)
 		}
 		settingsMu.Unlock()
@@ -171,7 +171,7 @@ func Check(calls *uint32, guard bool, fn string, names []string, args []any) {
 			for _, f := range []struct {
 				w    *io.Writer
 				path string
-			}{{&out, s.Out}, {&callsOut, callsPath(s.Out)}} {
+			}{{&out, s.Out}, {&callsOut, callsPath(s.Out)}, {&statsOut, statsPath(s.Out)}} {
 				fd, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "argmatch: %v; writing to stderr instead\n", err)
@@ -187,6 +187,9 @@ func Check(calls *uint32, guard bool, fn string, names []string, args []any) {
 		if s.Out != "" {
 			writeChans(chansPath(s.Out))
 		}
+		if s.Stats {
+			printRegistered()
+		}
 	})
 	memOnce.Do(memInit)
 	if memErr != nil {
@@ -195,10 +198,14 @@ func Check(calls *uint32, guard bool, fn string, names []string, args []any) {
 	}
 
 	w := newWalker(s, fn)
+	// The check's lines for the stats output (see statsPath): whether it ran
+	// out of budget, and with Stats, its stats. They're written together
+	// at the end, so that concurrent checks' lines don't interleave.
+	var log strings.Builder
 	reported := false // whether running out of budget was reported
 	for i, arg := range args {
 		if w.exceeded != "" {
-			fmt.Fprintf(os.Stderr, "argmatch: %s: %s; reporting the matches found, which don't include %s\n",
+			fmt.Fprintf(&log, "argmatch: %s: %s; reporting the matches found, which don't include %s\n",
 				fn, w.exceeded, strings.Join(names[i:], ", "))
 			reported = true
 			break
@@ -222,26 +229,36 @@ func Check(calls *uint32, guard bool, fn string, names []string, args []any) {
 		outMu.Unlock()
 	}
 	if w.exceeded != "" && !reported {
-		fmt.Fprintf(os.Stderr, "argmatch: %s: %s; reporting the matches found\n", fn, w.exceeded)
+		fmt.Fprintf(&log, "argmatch: %s: %s; reporting the matches found\n", fn, w.exceeded)
 	}
 	if s.Stats {
-		fmt.Fprintf(os.Stderr, "argmatch-stats: %s %v reads=%d bytes=%d readErrs=%d maps=%d badMaps=%d badTypes=%d rows=%d\n",
+		fmt.Fprintf(&log, "argmatch-stats: %s %v reads=%d bytes=%d readErrs=%d maps=%d badMaps=%d badTypes=%d rows=%d\n",
 			fn, time.Since(w.started).Round(time.Microsecond), w.reads, w.bytes, w.readErrs, w.maps, w.badMaps, w.badTypes, len(w.rows))
 		if ts := w.typeStats(5); len(ts) > 0 {
-			fmt.Fprintf(os.Stderr, "argmatch-stats-types: %s %s\n", fn, strings.Join(ts, "; "))
+			fmt.Fprintf(&log, "argmatch-stats-types: %s %s\n", fn, strings.Join(ts, "; "))
 		}
+	}
+	if log.Len() > 0 {
+		outMu.Lock()
+		io.WriteString(statsOut, log.String())
+		outMu.Unlock()
 	}
 }
 
 // printRegistered prints the instrumented functions registered so far to
-// stderr, one "argmatch-instrumented:" line each, preceded by their number.
+// the stats output, one "argmatch-instrumented:" line each, preceded by
+// their number.
 func printRegistered() {
 	registerMu.Lock()
-	defer registerMu.Unlock()
-	fmt.Fprintf(os.Stderr, "argmatch-instrumented: %d functions\n", len(registered))
+	var b strings.Builder
+	fmt.Fprintf(&b, "argmatch-instrumented: %d functions\n", len(registered))
 	for _, fn := range registered {
-		fmt.Fprintf(os.Stderr, "argmatch-instrumented: %s\n", fn)
+		fmt.Fprintf(&b, "argmatch-instrumented: %s\n", fn)
 	}
+	registerMu.Unlock()
+	outMu.Lock()
+	io.WriteString(statsOut, b.String())
+	outMu.Unlock()
 }
 
 // admit reports whether a call should be checked: whether fewer than
@@ -398,6 +415,18 @@ func writeChans(path string) {
 func chansPath(out string) string {
 	ext := filepath.Ext(out)
 	return strings.TrimSuffix(out, ext) + ".chans" + ext
+}
+
+// statsPath returns the file the stats output goes to when the matches go to
+// out: out with its extension replaced by ".stats.log" (matches.stats.log for
+// matches.csv). It has, for each check, a line if it ran out of budget
+// (-maxtime, -maxmem) and with Stats its stats lines, and with Stats, the
+// instrumented functions first. They'd otherwise go to stderr, which is the
+// program's log: a check per instrumented call adds up (2026-11-29: 6 of
+// Grafana's 10 MB pod log in a run, near kubelet's 10 MB rotation). Without
+// an output file, they go to stderr.
+func statsPath(out string) string {
+	return strings.TrimSuffix(out, filepath.Ext(out)) + ".stats.log"
 }
 
 // callsPath returns the file the calls output goes to when the matches go to

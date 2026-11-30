@@ -64,6 +64,10 @@ var (
 
 	ignored sync.Map // reflect.Type -> bool: whether its fields are skipped (see skipFields)
 
+	unmarshalerOnce  sync.Once
+	unmarshalerNames map[string]bool // Settings.Unmarshalers
+	unmarshalerTypes sync.Map        // reflect.Type -> bool: whether it's one of them (see isUnmarshaler)
+
 	lastCheck sync.Map // *uint32 (a function's call counter) -> *atomic.Int64: its last check's time, for CallInterval
 
 	registerMu sync.Mutex
@@ -510,6 +514,12 @@ type walker struct {
 	// With Stats: the reads and bytes read, by the nearest named type (or
 	// interface) on the path to what was read (where).
 	typeReads map[string]*[2]int
+
+	// probing is set while walking a value of an unmarshaler type (see
+	// probe), and probeHit once that value has held a match: every read
+	// then fails, so the walk unwinds without reading more.
+	probing, probeHit bool
+	typeRows          int // the type rows reported (see probe)
 }
 
 // where names the nearest named type (or interface, with its concrete type)
@@ -588,7 +598,7 @@ func heapBytes() int64 {
 // read returns size bytes at addr, or nil if they can't be read or the
 // budget has run out.
 func (w *walker) read(addr uintptr, size uintptr) []byte {
-	if w.exceeded != "" {
+	if w.exceeded != "" || w.probeHit {
 		return nil
 	}
 	if !w.deadline.IsZero() {
@@ -733,6 +743,10 @@ func (w *walker) walkValue(t reflect.Type, b []byte, level int) {
 	if b == nil {
 		return
 	}
+	if !w.probing && w.isUnmarshaler(t) {
+		w.probe(t, b, level)
+		return
+	}
 	if s, ok := w.stringValue(t, b); ok {
 		if len(w.path) > 0 {
 			for _, needle := range w.Needles {
@@ -825,7 +839,54 @@ func (w *walker) matches(s, needle string) bool {
 }
 
 func (w *walker) report(val, needle string) {
-	r := []string{needleColumn(needle)}
+	if w.probeHit {
+		return
+	}
+	w.addRow(needleColumn(needle), val)
+	if w.probing {
+		w.probeHit = true
+	}
+}
+
+// probe walks a value of type t, one of the config's types (Unmarshalers,
+// e.g. Prometheus' TLSConfig), whose bytes are b, only until it holds a
+// match (reported as usual), then reports the value itself: a row whose
+// needle column is UnmarshalerPrefix and the unmarshaler types on the path
+// to it, outermost first (e.g. "argmatch-unmarshaler:.../config.Config =>
+// .../config.ScrapeConfig => .../common/config.TLSConfig"), with its
+// expression and the types column as for a match. Which config keys the
+// value holds is then known from the config's keys and their types
+// (paramtrack's step 7 expands the row), so the rest of it needn't be
+// walked. A value with no match isn't reported: it may not come from the
+// config (e.g. a default TLSConfig the program builds). The types inside
+// it, unmarshaler types too, are walked as any others until the match.
+func (w *walker) probe(t reflect.Type, b []byte, level int) {
+	w.probing = true
+	defer func() { w.probing, w.probeHit = false, false }()
+	w.walkValue(t, b, level)
+	if !w.probeHit {
+		return
+	}
+	var chain []string
+	for _, s := range w.path {
+		st := s.typ
+		if s.concrete != nil {
+			st = s.concrete
+		}
+		if w.isUnmarshaler(st) {
+			chain = append(chain, typeName(st))
+		}
+	}
+	w.probeHit = false // (addRow doesn't read, but keep the state plain)
+	w.addRow(settings.UnmarshalerPrefix+strings.Join(chain, " => "), "")
+	w.typeRows++
+}
+
+// addRow adds an output row (see header) for the current expression and
+// path, with needle in the needle column (and val as the haystack, without
+// Exact).
+func (w *walker) addRow(needle, val string) {
+	r := []string{needle}
 	if !w.Exact {
 		r = append(r, escape(val))
 	}
@@ -842,7 +903,9 @@ func (w *walker) report(val, needle string) {
 
 // skipFields reports whether the fields of struct type t aren't walked:
 // with IgnoreLibs, if its package is in the standard library or generic
-// message plumbing (Plumbing: settings.IsPlumbing), and if it's in IgnoreTypes, each a full type name or its end after a slash
+// message plumbing (Plumbing: settings.IsPlumbing), unless it's one of the
+// config's types (Unmarshalers, e.g. github.com/prometheus/common/config's,
+// which are plumbing), and if it's in IgnoreTypes, each a full type name or its end after a slash
 // (config.Config for github.com/prometheus/prometheus/config.Config).
 func (w *walker) skipFields(t reflect.Type) bool {
 	if !isNamed(t) || !w.IgnoreLibs && len(w.IgnoreTypes) == 0 {
@@ -855,12 +918,35 @@ func (w *walker) skipFields(t reflect.Type) bool {
 	// A generic type's arguments may contain slashes and dots too.
 	base, _, _ := strings.Cut(name, "[")
 	pkg := stacklog.Pkg(base)
-	skip := w.IgnoreLibs && (isStdPkg(pkg) || settings.IsPlumbing(pkg, w.Plumbing))
+	skip := w.IgnoreLibs && (isStdPkg(pkg) || settings.IsPlumbing(pkg, w.Plumbing)) && !w.isUnmarshaler(t)
 	for _, it := range w.IgnoreTypes {
 		skip = skip || name == it || base == it || strings.HasSuffix(name, "/"+it) || strings.HasSuffix(base, "/"+it)
 	}
 	ignored.Store(t, skip)
 	return skip
+}
+
+// isUnmarshaler reports whether t is one of the config's types
+// (Unmarshalers), by its full name, or for a generic type, its name
+// without type arguments.
+func (w *walker) isUnmarshaler(t reflect.Type) bool {
+	if len(w.Unmarshalers) == 0 || !isNamed(t) {
+		return false
+	}
+	if is, ok := unmarshalerTypes.Load(t); ok {
+		return is.(bool)
+	}
+	unmarshalerOnce.Do(func() {
+		unmarshalerNames = map[string]bool{}
+		for _, u := range w.Unmarshalers {
+			unmarshalerNames[u] = true
+		}
+	})
+	name := typeName(t)
+	base, _, _ := strings.Cut(name, "[")
+	is := unmarshalerNames[name] || unmarshalerNames[base]
+	unmarshalerTypes.Store(t, is)
+	return is
 }
 
 // isStdPkg reports whether pkg is in the standard library, using the go

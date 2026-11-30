@@ -26,6 +26,7 @@ type Settings struct {
 	IgnoreClosures bool
 	IgnoreLibs     bool
 	IgnoreTypes    []string
+	Unmarshalers   []string // the config's types (see SplitUnmarshalers): walked only until a needle, then reported as a type row
 	Plumbing       []string // generic message plumbing's packages (LoadPlumbing), for IgnoreLibs
 	Depth          int
 	MaxElems       int
@@ -121,7 +122,7 @@ func (s *Settings) FromEnv() (used []string, err error) {
 		if e != nil {
 			fail("ARGMATCH_MATCHFILE", e)
 		} else {
-			s.Needles = needles
+			s.Needles, s.Unmarshalers = SplitUnmarshalers(needles)
 		}
 	}
 	setBool("ARGMATCH_EXACT", &s.Exact)
@@ -159,6 +160,27 @@ func (s *Settings) FromEnv() (used []string, err error) {
 	}
 	setBool("ARGMATCH_STATS", &s.Stats)
 	return used, err
+}
+
+// UnmarshalerPrefix marks a match file line that names one of the config's
+// types (an unmarshaler type, e.g.
+// "argmatch-unmarshaler:github.com/prometheus/common/config.TLSConfig")
+// rather than a string to look for. It also starts the needle column of the
+// row reporting a value of such a type (see rt's walker.probe).
+const UnmarshalerPrefix = "argmatch-unmarshaler:"
+
+// SplitUnmarshalers separates LoadNeedles' lines into the strings to look
+// for and the unmarshaler types (UnmarshalerPrefix lines, without the
+// prefix): full type names, as rt names types (package path, ".", name).
+func SplitUnmarshalers(lines []string) (needles, types []string) {
+	for _, l := range lines {
+		if t, ok := strings.CutPrefix(l, UnmarshalerPrefix); ok {
+			types = append(types, t)
+		} else {
+			needles = append(needles, l)
+		}
+	}
+	return needles, types
 }
 
 // LoadNeedles returns match and the lines of the file at path (if path

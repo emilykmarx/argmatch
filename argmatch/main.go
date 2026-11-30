@@ -66,7 +66,7 @@ var (
 	funcName       = flag.String("func", os.Getenv("ARGMATCH_FUNC"), "function to check, as named in stacktraces (env ARGMATCH_FUNC)")
 	stackLog       = flag.String("stacklog", os.Getenv("ARGMATCH_STACKLOG"), "absolute path of a log of connection stacktraces; every function in the stacks is checked, except the standard library's and generic message plumbing's (-plumbing) (env ARGMATCH_STACKLOG)")
 	needle         = flag.String("match", os.Getenv("ARGMATCH_MATCH"), "string to look for (env ARGMATCH_MATCH)")
-	matchFile      = flag.String("matchfile", os.Getenv("ARGMATCH_MATCHFILE"), "absolute path of a file of strings to look for, one per line, in addition to -match; blank lines and lines starting with # are ignored (env ARGMATCH_MATCHFILE)")
+	matchFile      = flag.String("matchfile", os.Getenv("ARGMATCH_MATCHFILE"), "absolute path of a file of strings to look for, one per line, in addition to -match; blank lines and lines starting with # are ignored; lines starting with argmatch-unmarshaler: name the config's types instead (settings.SplitUnmarshalers): a value of one is walked only until it holds a match, then reported as a type row (env ARGMATCH_MATCHFILE)")
 	exact          = flag.Bool("exact", envBool("ARGMATCH_EXACT", true), "report only strings equal to a match string; -exact=false also reports strings that contain one (env ARGMATCH_EXACT)")
 	ignoreClosures = flag.Bool("ignoreclosures", envBool("ARGMATCH_IGNORECLOSURES", true), "don't check the variables captured by closures and method values; must be true, since they can't be checked (env ARGMATCH_IGNORECLOSURES)")
 	recvOnly       = flag.Bool("recvonly", envBool("ARGMATCH_RECVONLY", false), "check only method receivers, not parameters; functions without a receiver are skipped (env ARGMATCH_RECVONLY)")
@@ -91,8 +91,10 @@ var (
 // packages, so changing them doesn't recompile anything, and the program
 // can override them with environment variables.
 func runTimeSettings() settings.Settings {
+	needles, unmarshalers := settings.SplitUnmarshalers(needles)
 	return settings.Settings{
 		Needles:        needles,
+		Unmarshalers:   unmarshalers,
 		Exact:          *exact,
 		IgnoreClosures: *ignoreClosures,
 		IgnoreLibs:     *ignoreLibs,
@@ -110,7 +112,8 @@ func runTimeSettings() settings.Settings {
 	}
 }
 
-// needles holds -match and the lines of -matchfile.
+// needles holds -match and the lines of -matchfile (its unmarshaler types
+// too: see settings.SplitUnmarshalers).
 var needles []string
 
 // plumbing holds -plumbing's packages, as settings.LoadPlumbing's patterns.

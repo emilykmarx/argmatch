@@ -404,6 +404,42 @@ func TestMatchFile(t *testing.T) {
 	}
 }
 
+// TestUnmarshalers checks the match file's unmarshaler types: a value of one
+// is walked until its first match, which is reported, and then reported
+// itself, as a row whose needle column names the unmarshaler types on its
+// path; one with no match isn't; and with -ignorelibs, a library type that's
+// an unmarshaler type is still walked.
+func TestUnmarshalers(t *testing.T) {
+	file := func(lines ...string) string {
+		path := filepath.Join(t.TempDir(), "matches.txt")
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return `"` + path + `"`
+	}
+	for _, test := range []struct {
+		name, fn string
+		lines    []string
+		want     string
+	}{
+		{"nested: only the outermost is reported", "main.ID.F",
+			[]string{"needle", "argmatch-unmarshaler:main.Outer", "argmatch-unmarshaler:main.Inner"},
+			strings.Replace(wantF, "needle,main.ID.F,o.P.Name,main.Outer,main.Inner,main.ID4\n",
+				"needle,main.ID.F,o.P.Name,main.Outer,main.Inner,main.ID4\n"+
+					"argmatch-unmarshaler:main.Outer,main.ID.F,o,main.Outer\n", 1)},
+		{"no match: not reported", "main.ID.F",
+			[]string{"not present", "argmatch-unmarshaler:main.Outer"}, header},
+		{"a library type is walked", "main.Lib",
+			[]string{"needle", "argmatch-unmarshaler:net/url.URL"},
+			header + "needle,main.Lib,u.Host,net/url.URL\nargmatch-unmarshaler:net/url.URL,main.Lib,u,net/url.URL\n"},
+	} {
+		got := runExample(t, "-func", test.fn, "-matchfile", file(test.lines...))
+		if got != test.want {
+			t.Errorf("%s: matches:\n%s\nwant:\n%s", test.name, got, test.want)
+		}
+	}
+}
+
 // TestLoadNeedles checks which lines of -matchfile are used.
 func TestLoadNeedles(t *testing.T) {
 	matches := filepath.Join(t.TempDir(), "matches.txt")

@@ -934,10 +934,10 @@ func (w *walker) addRow(needle, val string) {
 // with IgnoreLibs, if its package is in the standard library or generic
 // message plumbing (Plumbing: settings.IsPlumbing), unless it's one of the
 // config's types (Unmarshalers, e.g. github.com/prometheus/common/config's,
-// which are plumbing), and if it's in IgnoreTypes or the match file's FileIgnoreTypes, each a full type name or its end after a slash
+// which are plumbing), and if it's in IgnoreTypes, each a full type name or its end after a slash
 // (config.Config for github.com/prometheus/prometheus/config.Config).
 func (w *walker) skipFields(t reflect.Type) bool {
-	if !isNamed(t) || !w.IgnoreLibs && len(w.IgnoreTypes) == 0 && len(w.FileIgnoreTypes) == 0 {
+	if !isNamed(t) || !w.IgnoreLibs && len(w.IgnoreTypes) == 0 {
 		return false
 	}
 	if skip, ok := ignored.Load(t); ok {
@@ -948,7 +948,7 @@ func (w *walker) skipFields(t reflect.Type) bool {
 	base, _, _ := strings.Cut(name, "[")
 	pkg := stacklog.Pkg(base)
 	skip := w.IgnoreLibs && (isStdPkg(pkg) || settings.IsPlumbing(pkg, w.Plumbing)) && !w.isUnmarshaler(t)
-	for _, it := range slices.Concat(w.IgnoreTypes, w.FileIgnoreTypes) {
+	for _, it := range w.IgnoreTypes {
 		skip = skip || name == it || base == it || strings.HasSuffix(name, "/"+it) || strings.HasSuffix(base, "/"+it)
 	}
 	ignored.Store(t, skip)

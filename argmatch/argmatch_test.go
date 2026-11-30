@@ -415,9 +415,8 @@ func TestMatchFile(t *testing.T) {
 // TestUnmarshalers checks the match file's unmarshaler types: a value of one
 // is walked until its first match, which is reported, and then reported
 // itself, as a row whose needle column names the unmarshaler types on its
-// path; one with no match isn't; the match file's ignored types aren't
-// walked even if they're unmarshaler types; and with -ignorelibs, a library
-// type that's an unmarshaler type is still walked.
+// path; one with no match isn't; -ignoretypes wins over them; and with
+// -ignorelibs, a library type that's an unmarshaler type is still walked.
 func TestUnmarshalers(t *testing.T) {
 	file := func(lines ...string) string {
 		path := filepath.Join(t.TempDir(), "matches.txt")
@@ -438,14 +437,18 @@ func TestUnmarshalers(t *testing.T) {
 					"argmatch-unmarshaler:main.Outer,main.ID.F,o,main.Outer\n", 1)},
 		{"no match: not reported", "main.ID.F",
 			[]string{"not present", "argmatch-unmarshaler:main.Outer"}, header},
-		{"an ignored type (a config's root) isn't walked or reported, though an unmarshaler type", "main.ID.F",
-			[]string{"needle", "argmatch-unmarshaler:main.Outer", "argmatch-ignoretype:main.Outer"},
+		{"-ignoretypes wins (e.g. a config's root, though an unmarshaler type): not walked or reported", "main.ID.F",
+			[]string{"needle", "argmatch-unmarshaler:main.Outer"},
 			strings.Replace(wantF, "needle,main.ID.F,o.P.Name,main.Outer,main.Inner,main.ID4\n", "", 1)},
 		{"a library type is walked", "main.Lib",
 			[]string{"needle", "argmatch-unmarshaler:net/url.URL"},
 			header + "needle,main.Lib,u.Host,net/url.URL\nargmatch-unmarshaler:net/url.URL,main.Lib,u,net/url.URL\n"},
 	} {
-		got := runExample(t, "-func", test.fn, "-matchfile", file(test.lines...))
+		flags := []string{"-func", test.fn, "-matchfile", file(test.lines...)}
+		if strings.HasPrefix(test.name, "-ignoretypes") {
+			flags = append(flags, "-ignoretypes", "main.Outer")
+		}
+		got := runExample(t, flags...)
 		if got != test.want {
 			t.Errorf("%s: matches:\n%s\nwant:\n%s", test.name, got, test.want)
 		}

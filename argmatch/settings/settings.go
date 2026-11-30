@@ -21,23 +21,22 @@ import (
 // Settings are argmatch's run-time settings. See the wrapper's flags of the
 // same names for what each one means.
 type Settings struct {
-	Needles         []string
-	Exact           bool
-	IgnoreClosures  bool
-	IgnoreLibs      bool
-	IgnoreTypes     []string
-	Unmarshalers    []string // the config's types (see SplitMatchFile): walked only until a needle, then reported as a type row
-	FileIgnoreTypes []string // the match file's types whose fields aren't walked, like IgnoreTypes (see SplitMatchFile)
-	Plumbing        []string // generic message plumbing's packages (LoadPlumbing), for IgnoreLibs
-	Depth           int
-	MaxElems        int
-	MaxFields       int
-	MaxCalls        int
-	CallInterval    time.Duration
-	MaxTime         time.Duration
-	MaxMem          int64
-	Out             string // "" for stderr
-	Stats           bool   // print each check's time and read counts to stderr
+	Needles        []string
+	Exact          bool
+	IgnoreClosures bool
+	IgnoreLibs     bool
+	IgnoreTypes    []string
+	Unmarshalers   []string // the config's types (see SplitUnmarshalers): walked only until a needle, then reported as a type row
+	Plumbing       []string // generic message plumbing's packages (LoadPlumbing), for IgnoreLibs
+	Depth          int
+	MaxElems       int
+	MaxFields      int
+	MaxCalls       int
+	CallInterval   time.Duration
+	MaxTime        time.Duration
+	MaxMem         int64
+	Out            string // "" for stderr
+	Stats          bool   // print each check's time and read counts to stderr
 }
 
 // Default returns the default settings, with no needles.
@@ -123,7 +122,7 @@ func (s *Settings) FromEnv() (used []string, err error) {
 		if e != nil {
 			fail("ARGMATCH_MATCHFILE", e)
 		} else {
-			s.Needles, s.Unmarshalers, s.FileIgnoreTypes = SplitMatchFile(needles)
+			s.Needles, s.Unmarshalers = SplitUnmarshalers(needles)
 		}
 	}
 	setBool("ARGMATCH_EXACT", &s.Exact)
@@ -170,28 +169,18 @@ func (s *Settings) FromEnv() (used []string, err error) {
 // row reporting a value of such a type (see rt's walker.probe).
 const UnmarshalerPrefix = "argmatch-unmarshaler:"
 
-// IgnoreTypePrefix marks a match file line that names a type whose fields
-// aren't walked, as -ignoretypes does, e.g. a config's root type
-// ("argmatch-ignoretype:github.com/caddyserver/caddy/v2.Config"): a function
-// holding the whole config would match every value in it, which says nothing
-// about which values it uses, and walking it is slow.
-const IgnoreTypePrefix = "argmatch-ignoretype:"
-
-// SplitMatchFile separates LoadNeedles' lines into the strings to look for,
-// the unmarshaler types (UnmarshalerPrefix lines) and the types not to walk
-// (IgnoreTypePrefix lines), the types without their prefix: full type
-// names, as rt names types (package path, ".", name).
-func SplitMatchFile(lines []string) (needles, unmarshalers, ignoreTypes []string) {
+// SplitUnmarshalers separates LoadNeedles' lines into the strings to look
+// for and the unmarshaler types (UnmarshalerPrefix lines, without the
+// prefix): full type names, as rt names types (package path, ".", name).
+func SplitUnmarshalers(lines []string) (needles, types []string) {
 	for _, l := range lines {
 		if t, ok := strings.CutPrefix(l, UnmarshalerPrefix); ok {
-			unmarshalers = append(unmarshalers, t)
-		} else if t, ok := strings.CutPrefix(l, IgnoreTypePrefix); ok {
-			ignoreTypes = append(ignoreTypes, t)
+			types = append(types, t)
 		} else {
 			needles = append(needles, l)
 		}
 	}
-	return needles, unmarshalers, ignoreTypes
+	return needles, types
 }
 
 // LoadNeedles returns match and the lines of the file at path (if path

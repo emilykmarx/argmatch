@@ -63,7 +63,9 @@ var (
 	// memory is only used if it's in this range.
 	typesLo, typesHi uintptr
 
-	ignored sync.Map // reflect.Type -> bool: whether its fields are skipped (see skipFields)
+	ignored       sync.Map // reflect.Type -> bool: whether its fields are skipped (see skipFields)
+	ignoredFields sync.Map // reflect.Type -> map[int]bool: its fields IgnoreTypes names one by one (see skippedFields)
+	listedTypes   sync.Map // reflect.Type -> bool: whether IgnoreTypes names it (see listed)
 
 	unmarshalerOnce  sync.Once
 	unmarshalerNames map[string]bool // Settings.Unmarshalers
@@ -814,13 +816,14 @@ func (w *walker) walkValue(t reflect.Type, b []byte, level int) {
 		// check stopped by -maxtime or -maxmem has then seen a struct's own
 		// values before whatever its other fields lead to (e.g. a large
 		// client in an earlier field).
+		skipped := w.skippedFields(t)
 		for _, scalars := range []bool{true, false} {
 			for i := range t.NumField() {
 				if w.MaxFields >= 0 && i >= w.MaxFields {
 					break
 				}
 				f := t.Field(i)
-				if isScalar(f.Type) != scalars {
+				if isScalar(f.Type) != scalars || skipped[i] {
 					continue
 				}
 				w.expr = append(append(w.expr[:n], '.'), f.Name...)
@@ -828,7 +831,7 @@ func (w *walker) walkValue(t reflect.Type, b []byte, level int) {
 			}
 		}
 	case reflect.Map:
-		if level <= w.Depth && word(b) != 0 {
+		if level <= w.Depth && word(b) != 0 && !w.listed(t) {
 			w.walkMap(t, word(b), level)
 		}
 	case reflect.Array:
@@ -841,7 +844,7 @@ func (w *walker) walkValue(t reflect.Type, b []byte, level int) {
 	case reflect.Slice:
 		e := t.Elem()
 		p, length := word(b), int(word(b[ptrSize:]))
-		if p == 0 || length <= 0 || e.Size() == 0 {
+		if p == 0 || length <= 0 || e.Size() == 0 || w.listed(t) {
 			return
 		}
 		count := min(length, w.MaxElems, int(maxSliceBytes/e.Size()))
@@ -946,6 +949,62 @@ func (w *walker) skipFields(t reflect.Type) bool {
 	}
 	ignored.Store(t, skip)
 	return skip
+}
+
+// listed reports whether IgnoreTypes names t (a full type name or its end
+// after a slash, as in skipFields): for a named map or slice type, e.g.
+// Alertmanager's notify.RoutingStage (map[string]Stage), whose elements
+// then aren't walked. (Not -ignorelibs: a library's named maps and slices,
+// e.g. net/http.Header, can hold config values.)
+func (w *walker) listed(t reflect.Type) bool {
+	if len(w.IgnoreTypes) == 0 || !isNamed(t) {
+		return false
+	}
+	if v, ok := listedTypes.Load(t); ok {
+		return v.(bool)
+	}
+	name := typeName(t)
+	base, _, _ := strings.Cut(name, "[")
+	is := false
+	for _, it := range w.IgnoreTypes {
+		is = is || name == it || base == it || strings.HasSuffix(name, "/"+it) || strings.HasSuffix(base, "/"+it)
+	}
+	listedTypes.Store(t, is)
+	return is
+}
+
+// skippedFields returns the fields of struct type t (by index) that
+// IgnoreTypes names one by one, as <type>.<field> with the type as in
+// skipFields: e.g. go.etcd.io/bbolt.DB.dataref (bbolt's memory-mapped
+// database file, but not the rest of its DB, which holds config values).
+func (w *walker) skippedFields(t reflect.Type) map[int]bool {
+	if len(w.IgnoreTypes) == 0 || !isNamed(t) {
+		return nil
+	}
+	if v, ok := ignoredFields.Load(t); ok {
+		return v.(map[int]bool)
+	}
+	name := typeName(t)
+	base, _, _ := strings.Cut(name, "[")
+	var out map[int]bool
+	for _, it := range w.IgnoreTypes {
+		i := strings.LastIndex(it, ".")
+		if i < 0 {
+			continue
+		}
+		tn, fn := it[:i], it[i+1:]
+		if name != tn && base != tn && !strings.HasSuffix(name, "/"+tn) && !strings.HasSuffix(base, "/"+tn) {
+			continue
+		}
+		if f, ok := t.FieldByName(fn); ok && len(f.Index) == 1 {
+			if out == nil {
+				out = map[int]bool{}
+			}
+			out[f.Index[0]] = true
+		}
+	}
+	ignoredFields.Store(t, out)
+	return out
 }
 
 // isUnmarshaler reports whether t is one of the config's types

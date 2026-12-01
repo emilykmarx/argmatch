@@ -209,6 +209,19 @@ func TestIgnoreTypes(t *testing.T) {
 	if got := runExample(t, "-func", "main.Lib", "-match", "needle", "-ignorelibs=false", "-ignoretypes", "main.Outer,url.URL"); got != header {
 		t.Errorf("-ignoretypes url.URL: matches:\n%s\nwant only the header", got)
 	}
+	// A named map type: h (main.Hier) isn't walked
+	want = strings.Replace(wantF, "needle,main.ID.F,\"h<key \"\"needle\"\">\",main.Hier\n", "", 1)
+	if want == wantF {
+		t.Fatal("test bug: h row not in wantF")
+	}
+	if got := runExample(t, "-func", "main.ID.F", "-match", "needle", "-ignoretypes", "main.Hier"); got != want {
+		t.Errorf("-ignoretypes main.Hier: matches:\n%s\nwant:\n%s", got, want)
+	}
+	// One field of a struct type: in.Name (main.Named's) isn't walked; o.P.Name (main.Inner's) still is
+	want = strings.Replace(wantF, "needle,main.ID.F,in.Name,main.Named,main.ID3\n", "", 1)
+	if got := runExample(t, "-func", "main.ID.F", "-match", "needle", "-ignoretypes", "main.Named.Name"); got != want {
+		t.Errorf("-ignoretypes main.Named.Name: matches:\n%s\nwant:\n%s", got, want)
+	}
 }
 
 // TestMaxCalls checks that only the first -maxcalls calls of a function are

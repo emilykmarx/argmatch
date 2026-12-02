@@ -428,8 +428,10 @@ func TestMatchFile(t *testing.T) {
 // TestUnmarshalers checks the match file's unmarshaler types: a value of one
 // is walked until its first match, which is reported, and then reported
 // itself, as a row whose needle column names its type and that match's
-// needle; one with no match isn't; -ignoretypes wins over them; and with
-// -ignorelibs, a library type that's an unmarshaler type is still walked.
+// needle; one with no match isn't; a needle the match file says is
+// ambiguous for the type doesn't end the walk or name the row;
+// -ignoretypes wins over them; and with -ignorelibs, a library type that's
+// an unmarshaler type is still walked.
 func TestUnmarshalers(t *testing.T) {
 	file := func(lines ...string) string {
 		path := filepath.Join(t.TempDir(), "matches.txt")
@@ -453,6 +455,15 @@ func TestUnmarshalers(t *testing.T) {
 		{"-ignoretypes wins (e.g. a config's root, though an unmarshaler type): not walked or reported", "main.ID.F",
 			[]string{"needle", "argmatch-unmarshaler:main.Outer"},
 			strings.Replace(wantF, "needle,main.ID.F,o.P.Name,main.Outer,main.Inner,main.ID4\n", "", 1)},
+		{"an ambiguous needle (argmatch-ambiguous:) doesn't end the walk; a value with only such matches isn't reported",
+			"main.ID.F", []string{"needle", "argmatch-unmarshaler:main.Outer", "argmatch-ambiguous:main.Outer @ needle"},
+			wantF},
+		{"after an ambiguous needle, the next match ends the walk and names the row", "main.ID.F",
+			[]string{"needle", "kind", "argmatch-unmarshaler:main.Outer", "argmatch-ambiguous:main.Outer @ kind"},
+			strings.Replace(wantF, "needle,main.ID.F,o.P.Name,main.Outer,main.Inner,main.ID4\n",
+				"kind,main.ID.F,o.Kind,main.Outer\n"+
+					"needle,main.ID.F,o.P.Name,main.Outer,main.Inner,main.ID4\n"+
+					"argmatch-unmarshaler:main.Outer @ needle,main.ID.F,o,main.Outer\n", 1)},
 		{"a library type is walked", "main.Lib",
 			[]string{"needle", "argmatch-unmarshaler:net/url.URL"},
 			header + "needle,main.Lib,u.Host,net/url.URL\nargmatch-unmarshaler:net/url.URL @ needle,main.Lib,u,net/url.URL\n"},

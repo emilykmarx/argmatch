@@ -17,7 +17,8 @@ type Hier map[string]int
 type Named struct{ Name ID3 }
 type Inner struct{ Name ID4 }
 type Outer struct {
-	P *Inner
+	P    *Inner
+	Kind string // (walked before P: scalar fields first)
 }
 type Iface interface{ M() }
 
@@ -85,7 +86,7 @@ func main() {
 	id := ID(needle)
 	in := Inner{Name: ID4(needle)}
 	named := Named{Name: ID3(needle)}
-	out := Outer{P: &in}
+	out := Outer{P: &in, Kind: "kind"}
 	hier := Hier{needle: 5}
 	id.F(ID2(needle), hier, []string{needle}, named, &out, ID5(needle))
 	h := &Handler{Path: ID(needle)}

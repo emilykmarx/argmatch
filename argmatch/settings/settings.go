@@ -27,6 +27,7 @@ type Settings struct {
 	IgnoreLibs     bool
 	IgnoreTypes    []string
 	Unmarshalers   []string // the config's types (see SplitUnmarshalers): walked only until a needle, then reported as a type row
+	Ambiguous      []string // "<type> @ <needle>": needles that don't end the walk of a value of the type (see SplitUnmarshalers)
 	Plumbing       []string // generic message plumbing's packages (LoadPlumbing), for IgnoreLibs
 	Depth          int
 	MaxElems       int
@@ -122,7 +123,7 @@ func (s *Settings) FromEnv() (used []string, err error) {
 		if e != nil {
 			fail("ARGMATCH_MATCHFILE", e)
 		} else {
-			s.Needles, s.Unmarshalers = SplitUnmarshalers(needles)
+			s.Needles, s.Unmarshalers, s.Ambiguous = SplitUnmarshalers(needles)
 		}
 	}
 	setBool("ARGMATCH_EXACT", &s.Exact)
@@ -170,18 +171,31 @@ func (s *Settings) FromEnv() (used []string, err error) {
 // needle found in it (see rt's walker.probe).
 const UnmarshalerPrefix = "argmatch-unmarshaler:"
 
+// AmbiguousPrefix marks a match file line naming a needle that can't say
+// where in the config a value of an unmarshaler type is, e.g.
+// "argmatch-ambiguous:github.com/prometheus/common/config.TLSConfig @
+// /var/run/secrets/kubernetes.io/serviceaccount/ca.crt" (a value 4 of the
+// config's TLS configs have): a match of it in a value of the type is
+// reported as usual, but doesn't end the walk of the value (see rt's
+// walker.probe).
+const AmbiguousPrefix = "argmatch-ambiguous:"
+
 // SplitUnmarshalers separates LoadNeedles' lines into the strings to look
-// for and the unmarshaler types (UnmarshalerPrefix lines, without the
-// prefix): full type names, as rt names types (package path, ".", name).
-func SplitUnmarshalers(lines []string) (needles, types []string) {
+// for, the unmarshaler types (UnmarshalerPrefix lines, without the prefix):
+// full type names, as rt names types (package path, ".", name), and the
+// ambiguous needles (AmbiguousPrefix lines, without the prefix: "<type> @
+// <needle>").
+func SplitUnmarshalers(lines []string) (needles, types, ambiguous []string) {
 	for _, l := range lines {
 		if t, ok := strings.CutPrefix(l, UnmarshalerPrefix); ok {
 			types = append(types, t)
+		} else if a, ok := strings.CutPrefix(l, AmbiguousPrefix); ok {
+			ambiguous = append(ambiguous, a)
 		} else {
 			needles = append(needles, l)
 		}
 	}
-	return needles, types
+	return needles, types, ambiguous
 }
 
 // LoadNeedles returns match and the lines of the file at path (if path

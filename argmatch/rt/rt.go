@@ -70,6 +70,8 @@ var (
 	unmarshalerOnce  sync.Once
 	unmarshalerNames map[string]bool // Settings.Unmarshalers
 	unmarshalerTypes sync.Map        // reflect.Type -> bool: whether it's one of them (see isUnmarshaler)
+	ambiguousOnce    sync.Once
+	ambiguousNeedles map[string]bool // Settings.Ambiguous ("<type> @ <needle>")
 
 	lastCheck sync.Map // *uint32 (a function's call counter) -> *atomic.Int64: its last check's time, for CallInterval
 
@@ -551,6 +553,7 @@ type walker struct {
 	// then fails, so the walk unwinds without reading more.
 	probing, probeHit bool
 	probeNeedle       string // the needle of probeHit's match
+	probeType         string // the type of the value being probed (typeName), for ambiguous
 	typeRows          int    // the type rows reported (see probe)
 }
 
@@ -876,9 +879,27 @@ func (w *walker) report(val, needle string) {
 		return
 	}
 	w.addRow(needleColumn(needle), val)
-	if w.probing {
+	if w.probing && !w.ambiguous(needle) {
 		w.probeHit, w.probeNeedle = true, needle
 	}
+}
+
+// ambiguous reports whether needle can't say where in the config the value
+// being probed is (Settings.Ambiguous for its type, by its full name or, for
+// a generic type, its name without type arguments), so its match doesn't
+// end the probe.
+func (w *walker) ambiguous(needle string) bool {
+	if len(w.Ambiguous) == 0 {
+		return false
+	}
+	ambiguousOnce.Do(func() {
+		ambiguousNeedles = map[string]bool{}
+		for _, a := range w.Ambiguous {
+			ambiguousNeedles[a] = true
+		}
+	})
+	base, _, _ := strings.Cut(w.probeType, "[")
+	return ambiguousNeedles[w.probeType+" @ "+needle] || ambiguousNeedles[base+" @ "+needle]
 }
 
 // probe walks a value of type t, one of the config's types (Unmarshalers,
@@ -896,9 +917,15 @@ func (w *walker) report(val, needle string) {
 // config (e.g. a default TLSConfig the program builds). The types inside
 // it, unmarshaler types too, are walked as any others until the match, so
 // a type row's type is the outermost unmarshaler type on its path.
+//
+// A match of a needle the match file says is ambiguous for t
+// (Settings.Ambiguous: its config keys put a value of t in several places,
+// e.g. a TLSConfig holding a CA file several of the config's TLS configs
+// have) is reported as usual, but the walk goes on, to the next match. A
+// value with only such matches isn't reported: where it is can't be told.
 func (w *walker) probe(t reflect.Type, b []byte, level int) {
-	w.probing = true
-	defer func() { w.probing, w.probeHit, w.probeNeedle = false, false, "" }()
+	w.probing, w.probeType = true, typeName(t)
+	defer func() { w.probing, w.probeHit, w.probeNeedle, w.probeType = false, false, "", "" }()
 	w.walkValue(t, b, level)
 	if !w.probeHit {
 		return
